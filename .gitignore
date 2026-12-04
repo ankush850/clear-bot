@@ -1,0 +1,12 @@
+node_modules/
+.env
+.env.*
+!.env.example
+*.log
+*.tmp
+protected-users.json
+tracked-channels.json
+forwarded-links.json
+forwarded-github-links.json
+.DS_Store
+Thumbs.db

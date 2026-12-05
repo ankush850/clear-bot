@@ -1,0 +1,87 @@
+const {
+  SlashCommandBuilder,
+  PermissionFlagsBits,
+  ChannelType,
+  REST,
+  Routes,
+} = require('discord.js');
+
+const commands = [
+  new SlashCommandBuilder()
+    .setName('clear')
+    .setDescription('Delete messages in this channel (skips protected users and saves links).')
+    .addIntegerOption((option) =>
+      option
+        .setName('amount')
+        .setDescription('Number of recent messages to delete (leave empty to clear all).')
+        .setMinValue(1)
+        .setMaxValue(1000)
+        .setRequired(false)
+    )
+    .addUserOption((option) =>
+      option
+        .setName('keep_user')
+        .setDescription('Also keep messages from this user during this clear.')
+        .setRequired(false)
+    )
+    .setDefaultMemberPermissions(PermissionFlagsBits.ManageMessages)
+    .setDMPermission(false),
+
+  new SlashCommandBuilder()
+    .setName('protect')
+    .setDescription('Manage users whose messages are never deleted by /clear.')
+    .addSubcommand((sub) =>
+      sub
+        .setName('add')
+        .setDescription('Protect a user from /clear.')
+        .addUserOption((opt) =>
+          opt.setName('user').setDescription('Discord user to protect').setRequired(false)
+        )
+        .addStringOption((opt) =>
+          opt
+            .setName('username_or_id')
+            .setDescription('Username(s) or User ID(s), comma-separated')
+            .setRequired(false)
+        )
+    )
+    .addSubcommand((sub) =>
+      sub
+        .setName('remove')
+        .setDescription('Remove a user from the protected list.')
+        .addUserOption((opt) =>
+          opt.setName('user').setDescription('Discord user to unprotect').setRequired(false)
+        )
+        .addStringOption((opt) =>
+          opt
+            .setName('username_or_id')
+            .setDescription('Username(s) or User ID(s), comma-separated')
+            .setRequired(false)
+        )
+    )
+    .addSubcommand((sub) =>
+      sub.setName('list').setDescription('Show all currently protected users.')
+    )
+    .setDefaultMemberPermissions(PermissionFlagsBits.ManageMessages)
+    .setDMPermission(false),
+].map((cmd) => cmd.toJSON());
+
+async function registerSlashCommands({ token, clientId, guildId }) {
+  if (!token || !clientId) {
+    throw new Error('Missing DISCORD_TOKEN or CLIENT_ID for command registration.');
+  }
+
+  const rest = new REST({ version: '10' }).setToken(token);
+  if (guildId) {
+    await rest.put(Routes.applicationGuildCommands(clientId, guildId), {
+      body: commands,
+    });
+    return { scope: 'guild', count: commands.length };
+  }
+
+  await rest.put(Routes.applicationCommands(clientId), {
+    body: commands,
+  });
+  return { scope: 'global', count: commands.length };
+}
+
+module.exports = { commands, registerSlashCommands };

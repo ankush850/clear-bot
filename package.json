@@ -1,0 +1,25 @@
+{
+  "name": "discord-clear-link-bot",
+  "version": "1.0.0",
+  "description": "A security-hardened Discord bot to clear channels while protecting users, track links to #links, collect unique GitHub links to #github, and safely stop on command.",
+  "main": "index.js",
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "scripts": {
+    "start": "node index.js",
+    "deploy": "node deploy-commands.js"
+  },
+  "keywords": [
+    "discord",
+    "discordjs",
+    "discord-bot",
+    "moderation",
+    "link-tracker"
+  ],
+  "license": "MIT",
+  "dependencies": {
+    "discord.js": "^14.16.3",
+    "dotenv": "^16.4.7"
+  }
+}

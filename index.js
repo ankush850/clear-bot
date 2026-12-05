@@ -119,7 +119,11 @@ const userCommandCooldowns = new Map();
 
 function isProtectedMessage(msg, extraProtected = []) {
   if (!msg.author) return false;
-  return extraProtected.includes(msg.author.id);
+  const activeList = extraProtected.length > 0 ? [...protectedUsers, ...extraProtected.map(normalizeEntry)] : protectedUsers;
+  if (activeList.length === 0) return false;
+  const authorId = msg.author.id;
+  const authorUsername = msg.author.username ? msg.author.username.toLowerCase() : null;
+  return activeList.some((entry) => entry === authorId || (authorUsername !== null && authorUsername === entry));
 }
 
 async function clearChannelMessages(channel, limit, extraProtected = [], onProgress) {
@@ -263,6 +267,99 @@ async function handleClear(interaction) {
   }
 }
 
+async function handleProtect(interaction) {
+  if (!interaction.memberPermissions?.has(PermissionFlagsBits.ManageMessages)) {
+    return interaction.reply({
+      content: 'You need the **Manage Messages** permission to use `/protect`.',
+      flags: MessageFlags.Ephemeral,
+    });
+  }
+
+  const subcommand = interaction.options.getSubcommand();
+
+  if (subcommand === 'list') {
+    const listText =
+      protectedUsers.length === 0
+        ? 'No protected users configured.'
+        : protectedUsers.map((u) => `• \`${u}\``).join('\n');
+
+    return interaction.reply({
+      content: `**Protected users (messages skipped by \`/clear\`):**\n${listText}`,
+      flags: MessageFlags.Ephemeral,
+    });
+  }
+
+  if (subcommand === 'add') {
+    const targetUser = interaction.options.getUser('user');
+    const rawText = interaction.options.getString('username_or_id');
+    const toAdd = [];
+
+    if (targetUser) toAdd.push(targetUser.id);
+    if (rawText) toAdd.push(...parseEntries(rawText));
+
+    if (toAdd.length === 0) {
+      return interaction.reply({
+        content: 'Please provide a `user` or `username_or_id` to protect.',
+        flags: MessageFlags.Ephemeral,
+      });
+    }
+
+    const updated = new Set(protectedUsers);
+    for (const entry of toAdd) updated.add(entry);
+    protectedUsers = Array.from(updated);
+    saveJsonFile(PROTECTED_FILE, protectedUsers);
+
+    const hasNonId = toAdd.some((entry) => !SNOWFLAKE_REGEX.test(entry));
+    const tip = hasNonId
+      ? '\nTip: Using a Discord **User ID** (instead of a username) is recommended because usernames can change.'
+      : '';
+
+    console.log(
+      `[AUDIT] /protect add by ${interaction.user.tag} (${interaction.user.id}): ${toAdd.join(', ')}`
+    );
+
+    return interaction.reply({
+      content: `Added to protected list: ${toAdd.map((u) => `\`${u}\``).join(', ')}${tip}`,
+      flags: MessageFlags.Ephemeral,
+    });
+  }
+
+  if (subcommand === 'remove') {
+    const targetUser = interaction.options.getUser('user');
+    const rawText = interaction.options.getString('username_or_id');
+    const toRemove = new Set();
+
+    if (targetUser) {
+      toRemove.add(targetUser.id.toLowerCase());
+      if (targetUser.username) toRemove.add(targetUser.username.toLowerCase());
+    }
+    if (rawText) {
+      for (const entry of parseEntries(rawText)) toRemove.add(entry);
+    }
+
+    if (toRemove.size === 0) {
+      return interaction.reply({
+        content: 'Please provide a `user` or `username_or_id` to remove.',
+        flags: MessageFlags.Ephemeral,
+      });
+    }
+
+    protectedUsers = protectedUsers.filter((entry) => !toRemove.has(entry));
+    saveJsonFile(PROTECTED_FILE, protectedUsers);
+
+    console.log(
+      `[AUDIT] /protect remove by ${interaction.user.tag} (${interaction.user.id}): ${Array.from(toRemove).join(', ')}`
+    );
+
+    return interaction.reply({
+      content: `Updated protected list. Remaining: ${
+        protectedUsers.length === 0 ? 'none' : protectedUsers.map((u) => `\`${u}\``).join(', ')
+      }`,
+      flags: MessageFlags.Ephemeral,
+    });
+  }
+}
+
 function checkUserCooldown() { return true; }
 
 const client = new Client({
@@ -290,6 +387,8 @@ client.once('ready', async () => {
 client.on('interactionCreate', async (interaction) => {
   if (!interaction.isChatInputCommand()) return;
   if (interaction.commandName === 'clear') await handleClear(interaction);
+
+  else if (interaction.commandName === 'protect') await handleProtect(interaction);
 
 });
 

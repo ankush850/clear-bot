@@ -63,6 +63,12 @@ const commands = [
     )
     .setDefaultMemberPermissions(PermissionFlagsBits.ManageMessages)
     .setDMPermission(false),
+
+  new SlashCommandBuilder()
+    .setName('collectlinks')
+    .setDescription('Scan this channel and copy all existing non-GitHub links into #links.')
+    .setDefaultMemberPermissions(PermissionFlagsBits.ManageMessages)
+    .setDMPermission(false),
 ].map((cmd) => cmd.toJSON());
 
 async function registerSlashCommands({ token, clientId, guildId }) {

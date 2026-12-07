@@ -232,6 +232,39 @@ async function forwardSingleMessageLinks(msg) {
   return true;
 }
 
+async function collectAndForwardChannelLinks(channel, maxMessages = null) {
+  if (!channel.guild || isLinksChannel(channel)) return { linksCount: 0, linksChannel: null };
+  const collectedLinksEntries = [];
+  let beforeId;
+  let scanned = 0;
+  while (maxMessages === null || scanned < maxMessages) {
+    const fetchLimit = maxMessages === null ? 100 : Math.min(100, maxMessages - scanned);
+    const batch = await channel.messages.fetch(beforeId ? { limit: fetchLimit, before: beforeId } : { limit: fetchLimit });
+    if (batch.size === 0) break;
+    beforeId = batch.last().id;
+    scanned += batch.size;
+    for (const msg of batch.values()) {
+      if (msg.author?.id === channel.client.user.id || forwardedSet.has(msg.id)) continue;
+      const links = extractLinksFromMessage(msg);
+      if (links.length > 0) collectedLinksEntries.push({ id: msg.id, channelId: channel.id, authorId: msg.author?.id ?? 'unknown', links });
+    }
+    if (batch.size < fetchLimit) break;
+  }
+  let linksCount = 0;
+  let linksChannel = null;
+  if (collectedLinksEntries.length > 0) {
+    collectedLinksEntries.reverse();
+    linksChannel = await getOrCreateLinksChannel(channel.guild, channel);
+    await postLinksToChannel(linksChannel, collectedLinksEntries);
+    for (const item of collectedLinksEntries) {
+      linksCount += item.links.length;
+      markMessageForwarded(item.id);
+    }
+    persistForwardedMessageIds();
+  }
+  return { linksCount, linksChannel };
+}
+
 function isProtectedMessage(msg, extraProtected = []) {
   if (!msg.author) return false;
   const activeList = extraProtected.length > 0 ? [...protectedUsers, ...extraProtected.map(normalizeEntry)] : protectedUsers;
@@ -477,6 +510,69 @@ async function handleProtect(interaction) {
 
 function checkUserCooldown() { return true; }
 
+async function handleCollectLinks(interaction) {
+  const channel = interaction.channel;
+
+  if (!channel || !channel.isTextBased() || channel.isDMBased()) {
+    return interaction.reply({
+      content: 'This command can only be used in a server text channel.',
+      flags: MessageFlags.Ephemeral,
+    });
+  }
+
+  if (!interaction.memberPermissions?.has(PermissionFlagsBits.ManageMessages)) {
+    return interaction.reply({
+      content: 'You need the **Manage Messages** permission to use `/collectlinks`.',
+      flags: MessageFlags.Ephemeral,
+    });
+  }
+
+  if (isLinksChannel(channel)) {
+    return interaction.reply({
+      content: `You are already inside #${LINKS_CHANNEL_NAME}. Run this in another channel to collect its links.`,
+      flags: MessageFlags.Ephemeral,
+    });
+  }
+
+  if (!checkUserCooldown(interaction, 'collectlinks')) {
+    return interaction.reply({
+      content: 'Please wait a few seconds before running `/collectlinks` again.',
+      flags: MessageFlags.Ephemeral,
+    });
+  }
+
+  if (activeChannelOps.has(channel.id)) {
+    return interaction.reply({
+      content: 'Another clear or link-scan operation is already running in this channel.',
+      flags: MessageFlags.Ephemeral,
+    });
+  }
+
+  activeChannelOps.add(channel.id);
+  await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+
+  try {
+    const { linksCount, linksChannel } = await collectAndForwardChannelLinks(channel);
+
+    if (linksCount === 0) {
+      return interaction.editReply('No new links found in this channel.');
+    }
+
+    await interaction.editReply(
+      `Copied **${linksCount}** new link${linksCount === 1 ? '' : 's'} into <#${linksChannel.id}>.`
+    );
+  } catch (error) {
+    console.error('Error in /collectlinks:', error);
+    const safeMsg =
+      error.message?.startsWith('Missing ') || error.message?.startsWith('I need ')
+        ? error.message
+        : 'Something went wrong while collecting links. Check my permissions and try again.';
+    await interaction.editReply(safeMsg).catch(() => null);
+  } finally {
+    activeChannelOps.delete(channel.id);
+  }
+}
+
 async function promptAtStartup() {
   if (!input.isTTY) {
     console.log(
@@ -576,6 +672,8 @@ client.on('interactionCreate', async (interaction) => {
   if (interaction.commandName === 'clear') await handleClear(interaction);
 
   else if (interaction.commandName === 'protect') await handleProtect(interaction);
+
+  else if (interaction.commandName === 'collectlinks') await handleCollectLinks(interaction);
 
 });
 

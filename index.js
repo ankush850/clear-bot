@@ -117,6 +117,121 @@ const activeChannelOps = new Set();
 const userCommandCooldowns = new Map();
 
 
+function markMessageForwarded(messageId) {
+  const id = String(messageId);
+  if (forwardedSet.has(id)) return;
+  forwardedSet.add(id);
+  forwardedMessageIds.push(id);
+  if (forwardedMessageIds.length > MAX_FORWARDED_IDS) {
+    const removed = forwardedMessageIds.shift();
+    forwardedSet.delete(removed);
+  }
+}
+
+function persistForwardedMessageIds() {
+  saveJsonFile(FORWARDED_LINKS_FILE, forwardedMessageIds);
+}
+
+function extractLinksFromMessage(msg) {
+  const found = new Set();
+  if (msg.content) {
+    const matches = msg.content.match(URL_REGEX) || [];
+    for (const rawUrl of matches) found.add(rawUrl.replace(/[.,!?;:'")\]]+$/, ''));
+  }
+  return Array.from(found);
+}
+function isLinksChannel(channel) {
+  return Boolean(channel?.name && channel.name.toLowerCase() === LINKS_CHANNEL_NAME);
+}
+function isGithubChannel(channel) {
+  return Boolean(channel?.name && channel.name.toLowerCase() === GITHUB_CHANNEL_NAME);
+}
+function isTrackedChannel(channel) {
+  if (!channel || !channel.isTextBased() || channel.isDMBased()) return false;
+  if (isLinksChannel(channel) || isGithubChannel(channel)) return false;
+  if (trackedChannels.length === 0) return true;
+  const ids = [channel.id, channel.name].filter(Boolean).map((v) => String(v).toLowerCase());
+  return trackedChannels.some((entry) => ids.includes(entry));
+}
+
+async function getOrCreateLinksChannel(guild, sourceChannel = null) {
+  let targetChannel = guild.channels.cache.find(
+    (ch) => ch.type === ChannelType.GuildText && ch.name.toLowerCase() === LINKS_CHANNEL_NAME
+  );
+  if (!targetChannel) {
+    targetChannel = await guild.channels.create({
+      name: LINKS_CHANNEL_NAME,
+      type: ChannelType.GuildText,
+      parent: sourceChannel?.parentId ?? undefined,
+      topic: 'Automatically collects links shared in tracked channels.',
+    });
+  }
+  return targetChannel;
+}
+
+/**
+ * Sends collected link entries to #links, splitting into <= 2000-char messages.
+ */
+async function postLinksToChannel(linksChannel, entries) {
+  if (entries.length === 0) return 0;
+
+  let currentChunk = '';
+  let postedMessages = 0;
+
+  for (const entry of entries) {
+    const block = `**From** <#${entry.channelId}> • **By** <@${entry.authorId}>\n${entry.links.join('\n')}`;
+
+    if (block.length > 1900) {
+      if (currentChunk) {
+        await linksChannel.send({ content: currentChunk, allowedMentions: { parse: [] } });
+        currentChunk = '';
+      }
+      // Split single oversized message by link
+      let linkChunk = `**From** <#${entry.channelId}> • **By** <@${entry.authorId}>`;
+      for (const link of entry.links) {
+        if ((linkChunk + '\n' + link).length > 1950) {
+          await linksChannel.send({ content: linkChunk, allowedMentions: { parse: [] } });
+          linkChunk = link;
+        } else {
+          linkChunk += '\n' + link;
+        }
+      }
+      if (linkChunk) {
+        await linksChannel.send({ content: linkChunk, allowedMentions: { parse: [] } });
+      }
+      postedMessages += 1;
+      continue;
+    }
+
+    const candidate = currentChunk ? `${currentChunk}\n\n${block}` : block;
+    if (candidate.length > 1950) {
+      await linksChannel.send({ content: currentChunk, allowedMentions: { parse: [] } });
+      currentChunk = block;
+    } else {
+      currentChunk = candidate;
+    }
+    postedMessages += 1;
+  }
+
+  if (currentChunk) {
+    await linksChannel.send({ content: currentChunk, allowedMentions: { parse: [] } });
+  }
+
+  return postedMessages;
+}
+
+async function forwardSingleMessageLinks(msg) {
+  if (!msg.guild || !msg.author || msg.author.id === msg.client.user.id) return false;
+  if (!isTrackedChannel(msg.channel)) return false;
+  const allLinks = extractLinksFromMessage(msg);
+  if (allLinks.length === 0 || forwardedSet.has(msg.id)) return false;
+  const linksChannel = await getOrCreateLinksChannel(msg.guild, msg.channel);
+  await postLinksToChannel(linksChannel, [{ channelId: msg.channel.id, authorId: msg.author.id, links: allLinks }]);
+  markMessageForwarded(msg.id);
+  persistForwardedMessageIds();
+  return true;
+}
+
 function isProtectedMessage(msg, extraProtected = []) {
   if (!msg.author) return false;
   const activeList = extraProtected.length > 0 ? [...protectedUsers, ...extraProtected.map(normalizeEntry)] : protectedUsers;
@@ -446,6 +561,14 @@ client.once('ready', async () => {
       trackedChannels.length === 0 ? 'all channels' : trackedChannels.join(', ')
     } -> #${LINKS_CHANNEL_NAME}`
   );
+});
+
+client.on('messageCreate', async (msg) => {
+  try {
+    await forwardSingleMessageLinks(msg);
+  } catch (error) {
+    console.error('Error forwarding link from message:', error.message);
+  }
 });
 
 client.on('interactionCreate', async (interaction) => {

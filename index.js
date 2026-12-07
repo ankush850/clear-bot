@@ -362,6 +362,70 @@ async function handleProtect(interaction) {
 
 function checkUserCooldown() { return true; }
 
+async function promptAtStartup() {
+  if (!input.isTTY) {
+    console.log(
+      `Non-interactive mode: protecting ${protectedUsers.length} user(s); tracking ${
+        trackedChannels.length === 0 ? 'all channels' : trackedChannels.join(', ')
+      } -> #${LINKS_CHANNEL_NAME}`
+    );
+    return;
+  }
+
+  const rl = readline.createInterface({ input, output });
+  try {
+    if (protectedUsers.length > 0) {
+      console.log(`Currently protected users: ${protectedUsers.join(', ')}`);
+    }
+
+    const userAnswer = await rl.question(
+      'Enter username(s) or user ID(s) whose messages should NOT be deleted (comma-separated, "none" to clear, or Enter to keep current): '
+    );
+
+    const trimmedUsers = userAnswer.trim();
+    if (trimmedUsers.toLowerCase() === 'none' || trimmedUsers.toLowerCase() === 'clear') {
+      protectedUsers = [];
+      saveJsonFile(PROTECTED_FILE, protectedUsers);
+      console.log('Cleared protected users list.');
+    } else if (trimmedUsers.length > 0) {
+      protectedUsers = parseEntries(trimmedUsers);
+      saveJsonFile(PROTECTED_FILE, protectedUsers);
+      console.log(`Protected users set to: ${protectedUsers.join(', ')}`);
+    } else {
+      console.log(
+        protectedUsers.length > 0
+          ? `Keeping protected users: ${protectedUsers.join(', ')}`
+          : 'No protected users set.'
+      );
+    }
+
+    const currentChannelsLabel =
+      trackedChannels.length === 0 ? 'all channels' : trackedChannels.join(', ');
+    console.log(`Currently tracking links from: ${currentChannelsLabel} -> #${LINKS_CHANNEL_NAME}`);
+
+    const channelAnswer = await rl.question(
+      'Enter channel name(s) or ID(s) to track links from (comma-separated, "all" for all channels, or Enter to keep current): '
+    );
+
+    const trimmedChannels = channelAnswer.trim();
+    if (trimmedChannels.toLowerCase() === 'all') {
+      trackedChannels = [];
+      saveJsonFile(TRACKED_CHANNELS_FILE, trackedChannels);
+      console.log(`Link tracking set to: all channels -> #${LINKS_CHANNEL_NAME}`);
+    } else if (trimmedChannels.length > 0) {
+      trackedChannels = parseEntries(trimmedChannels).filter((ch) => ch !== 'all');
+      saveJsonFile(TRACKED_CHANNELS_FILE, trackedChannels);
+      console.log(
+        `Link tracking set to: ${trackedChannels.join(', ')} -> #${LINKS_CHANNEL_NAME}`
+      );
+    } else {
+      console.log(`Keeping link tracking: ${currentChannelsLabel} -> #${LINKS_CHANNEL_NAME}`);
+    }
+  } finally {
+    rl.close();
+  }
+}
+
 const client = new Client({
   intents: [
     GatewayIntentBits.Guilds,
@@ -398,6 +462,6 @@ async function shutdownBot(reason, exitCode = 0) {
   process.exit(exitCode);
 }
 (async () => {
-  
+  await promptAtStartup();
   await client.login(DISCORD_TOKEN);
 })();

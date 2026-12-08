@@ -277,9 +277,11 @@ function isProtectedMessage(msg, extraProtected = []) {
 async function clearChannelMessages(channel, limit, extraProtected = [], onProgress) {
   let deletedCount = 0;
   let skippedCount = 0;
+  let savedLinksCount = 0;
   let remaining = limit;
   let beforeId;
   let lastProgressUpdate = 0;
+  const shouldSaveLinks = isTrackedChannel(channel);
   while (remaining === null || remaining > 0) {
     const fetchLimit = 100;
     const messages = await channel.messages.fetch(beforeId ? { limit: fetchLimit, before: beforeId } : { limit: fetchLimit });
@@ -290,6 +292,28 @@ async function clearChannelMessages(channel, limit, extraProtected = [], onProgr
       return true;
     });
     if (remaining !== null && candidates.length > remaining) candidates = candidates.slice(0, remaining);
+    if (shouldSaveLinks && candidates.length > 0) {
+      const chronologicalCandidates = [...candidates].reverse();
+      const unsavedEntries = [];
+      for (const msg of chronologicalCandidates) {
+        if (msg.author?.id === channel.client.user.id || forwardedSet.has(msg.id)) continue;
+        const links = extractLinksFromMessage(msg);
+        if (links.length > 0) unsavedEntries.push({ id: msg.id, channelId: channel.id, authorId: msg.author?.id ?? 'unknown', links });
+      }
+      if (unsavedEntries.length > 0) {
+        try {
+          const linksChannel = await getOrCreateLinksChannel(channel.guild, channel);
+          await postLinksToChannel(linksChannel, unsavedEntries);
+          for (const entry of unsavedEntries) {
+            savedLinksCount += entry.links.length;
+            markMessageForwarded(entry.id);
+          }
+          persistForwardedMessageIds();
+        } catch (err) {
+          console.error('Failed to back up links before deleting:', err.message);
+        }
+      }
+    }
     const now = Date.now();
     const recent = candidates.filter((msg) => now - msg.createdTimestamp < FOURTEEN_DAYS_MS);
     const older = candidates.filter((msg) => now - msg.createdTimestamp >= FOURTEEN_DAYS_MS);
@@ -316,7 +340,7 @@ async function clearChannelMessages(channel, limit, extraProtected = [], onProgr
     }
     if (messages.size < fetchLimit) break;
   }
-  return { deletedCount, skippedCount, savedLinksCount: 0, savedGithubLinksCount: 0 };
+  return { deletedCount, skippedCount, savedLinksCount, savedGithubLinksCount: 0 };
 }
 
 async function handleClear(interaction) {
@@ -647,17 +671,48 @@ async function handleNuke(interaction) {
 
     activeChannelOps.add(channel.id);
     try {
-      await confirmation.update({ content: `Nuking #${channel.name}...`, components: [] });
+      await confirmation.update({
+        content: `Saving any unsaved links and nuking #${channel.name}...`,
+        components: [],
+      });
+
+      console.log(
+        `[AUDIT] /nuke confirmed by ${interaction.user.tag} (${interaction.user.id}) on #${channel.name} (${channel.id})`
+      );
+
+      if (isTrackedChannel(channel)) {
+        await collectAndForwardChannelLinks(channel, null, { includeGithub: true }).catch((err) => {
+          console.error('Failed to collect links before nuke:', err.message);
+        });
+      }
+
       const position = channel.position;
-      const clonedChannel = await channel.clone({ reason: `Channel nuked by ${interaction.user.tag}` });
+      const clonedChannel = await channel.clone({
+        reason: `Channel nuked by ${interaction.user.tag}`,
+      });
+
       await clonedChannel.setPosition(position).catch(() => null);
       await channel.delete(`Channel nuked by ${interaction.user.tag}`);
+
       await clonedChannel.send(`Channel cleared by <@${interaction.user.id}>.`);
     } finally {
       activeChannelOps.delete(channel.id);
     }
   } catch (error) {
+    if (error.code === 'InteractionCollectorError') {
+      await interaction
+        .editReply({ content: 'Nuke confirmation timed out.', components: [] })
+        .catch(() => null);
+      return;
+    }
+
     console.error('Error in /nuke:', error);
+    await interaction
+      .editReply({
+        content: 'Failed to nuke channel. Check my **Manage Channels** permission and try again.',
+        components: [],
+      })
+      .catch(() => null);
   }
 }
 

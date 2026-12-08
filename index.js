@@ -573,6 +573,94 @@ async function handleCollectLinks(interaction) {
   }
 }
 
+async function handleNuke(interaction) {
+  const channel = interaction.channel;
+
+  if (!channel || !channel.isTextBased() || channel.isDMBased()) {
+    return interaction.reply({
+      content: 'This command can only be used in a server text channel.',
+      flags: MessageFlags.Ephemeral,
+    });
+  }
+
+  if (!interaction.memberPermissions?.has(PermissionFlagsBits.ManageChannels)) {
+    return interaction.reply({
+      content: 'You need the **Manage Channels** permission to use `/nuke`.',
+      flags: MessageFlags.Ephemeral,
+    });
+  }
+
+  const botPermissions = channel.permissionsFor(interaction.guild.members.me);
+  if (!botPermissions?.has(PermissionFlagsBits.ManageChannels)) {
+    return interaction.reply({
+      content: 'I need the **Manage Channels** permission to nuke this channel.',
+      flags: MessageFlags.Ephemeral,
+    });
+  }
+
+  const confirmButton = new ButtonBuilder()
+    .setCustomId('nuke_confirm')
+    .setLabel('Yes, nuke channel')
+    .setStyle(ButtonStyle.Danger);
+
+  const cancelButton = new ButtonBuilder()
+    .setCustomId('nuke_cancel')
+    .setLabel('Cancel')
+    .setStyle(ButtonStyle.Secondary);
+
+  const row = new ActionRowBuilder().addComponents(confirmButton, cancelButton);
+
+  const protectedWarning =
+    protectedUsers.length > 0
+      ? '\n\n⚠️ **Note:** `/nuke` deletes the whole channel, so protected users\' messages **will** also be deleted. Use `/clear` if you want to keep them.'
+      : '';
+
+  const reply = await interaction.reply({
+    content:
+      `Are you sure you want to **nuke** #${channel.name}?\n` +
+      'This will clone the channel (keeping permissions, topic, and position) and **permanently delete** the original along with all messages and threads.' +
+      protectedWarning,
+    components: [row],
+    flags: MessageFlags.Ephemeral,
+  });
+
+  try {
+    const confirmation = await reply.awaitMessageComponent({
+      componentType: ComponentType.Button,
+      filter: (i) => i.user.id === interaction.user.id,
+      time: 30_000,
+    });
+
+    if (confirmation.customId === 'nuke_cancel') {
+      return confirmation.update({
+        content: 'Nuke cancelled.',
+        components: [],
+      });
+    }
+
+    if (activeChannelOps.has(channel.id)) {
+      return confirmation.update({
+        content: 'Another clear or link-scan operation is already running in this channel. Try again shortly.',
+        components: [],
+      });
+    }
+
+    activeChannelOps.add(channel.id);
+    try {
+      await confirmation.update({ content: `Nuking #${channel.name}...`, components: [] });
+      const position = channel.position;
+      const clonedChannel = await channel.clone({ reason: `Channel nuked by ${interaction.user.tag}` });
+      await clonedChannel.setPosition(position).catch(() => null);
+      await channel.delete(`Channel nuked by ${interaction.user.tag}`);
+      await clonedChannel.send(`Channel cleared by <@${interaction.user.id}>.`);
+    } finally {
+      activeChannelOps.delete(channel.id);
+    }
+  } catch (error) {
+    console.error('Error in /nuke:', error);
+  }
+}
+
 async function promptAtStartup() {
   if (!input.isTTY) {
     console.log(
@@ -674,6 +762,8 @@ client.on('interactionCreate', async (interaction) => {
   else if (interaction.commandName === 'protect') await handleProtect(interaction);
 
   else if (interaction.commandName === 'collectlinks') await handleCollectLinks(interaction);
+
+  else if (interaction.commandName === 'nuke') await handleNuke(interaction);
 
 });
 

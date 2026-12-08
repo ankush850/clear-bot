@@ -69,6 +69,12 @@ const commands = [
     .setDescription('Scan this channel and copy all existing non-GitHub links into #links.')
     .setDefaultMemberPermissions(PermissionFlagsBits.ManageMessages)
     .setDMPermission(false),
+
+  new SlashCommandBuilder()
+    .setName('nuke')
+    .setDescription('Instantly wipe this channel by cloning it and deleting the original.')
+    .setDefaultMemberPermissions(PermissionFlagsBits.ManageChannels)
+    .setDMPermission(false),
 ].map((cmd) => cmd.toJSON());
 
 async function registerSlashCommands({ token, clientId, guildId }) {

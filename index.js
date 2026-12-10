@@ -215,34 +215,57 @@ function isTrackedChannel(channel) {
   return trackedChannels.some((entry) => ids.includes(entry));
 }
 
-async function getOrCreateLinksChannel(guild, sourceChannel = null) {
-  let targetChannel = guild.channels.cache.find(
-    (ch) => ch.type === ChannelType.GuildText && ch.name.toLowerCase() === LINKS_CHANNEL_NAME
-  );
-  if (!targetChannel) {
-    targetChannel = await guild.channels.create({
-      name: LINKS_CHANNEL_NAME,
-      type: ChannelType.GuildText,
-      parent: sourceChannel?.parentId ?? undefined,
-      topic: 'Automatically collects links shared in tracked channels.',
-    });
-  }
-  return targetChannel;
-}
+/**
+ * Finds a text channel by name in a guild or creates it if missing.
+ */
+async function getOrCreateChannelByName(guild, channelName, topic, sourceChannel = null) {
+  const normalizedName = channelName.toLowerCase();
+  const lockKey = `${guild.id}:${normalizedName}`;
 
-async function getOrCreateGithubChannel(guild, sourceChannel = null) {
-  let targetChannel = guild.channels.cache.find(
-    (ch) => ch.type === ChannelType.GuildText && ch.name.toLowerCase() === GITHUB_CHANNEL_NAME
-  );
-  if (!targetChannel) {
-    targetChannel = await guild.channels.create({
-      name: GITHUB_CHANNEL_NAME,
-      type: ChannelType.GuildText,
-      parent: sourceChannel?.parentId ?? undefined,
-      topic: 'Automatically collects unique GitHub links from channels.',
-    });
+  if (channelCreationLocks.has(lockKey)) {
+    return channelCreationLocks.get(lockKey);
   }
-  return targetChannel;
+
+  const promise = (async () => {
+    let targetChannel = guild.channels.cache.find(
+      (ch) => ch.type === ChannelType.GuildText && ch.name.toLowerCase() === normalizedName
+    );
+
+    if (!targetChannel) {
+      const fetched = await guild.channels.fetch().catch(() => null);
+      if (fetched) {
+        targetChannel = fetched.find(
+          (ch) => ch && ch.type === ChannelType.GuildText && ch.name.toLowerCase() === normalizedName
+        );
+      }
+    }
+
+    if (!targetChannel) {
+      const botMember = guild.members.me;
+      if (!botMember?.permissions.has(PermissionFlagsBits.ManageChannels)) {
+        throw new Error(`Missing Manage Channels permission to create #${channelName}.`);
+      }
+
+      targetChannel = await guild.channels.create({
+        name: channelName,
+        type: ChannelType.GuildText,
+        parent: sourceChannel?.parentId ?? undefined,
+        topic,
+        reason: `Created #${channelName} channel for link tracking`,
+      });
+    }
+    return targetChannel;
+  })().finally(() => {
+    channelCreationLocks.delete(lockKey);
+  });
+  channelCreationLocks.set(lockKey, promise);
+  return promise;
+}
+async function getOrCreateLinksChannel(guild, sourceChannel = null) {
+  return getOrCreateChannelByName(guild, LINKS_CHANNEL_NAME, 'Automatically collects links shared in tracked channels.', sourceChannel);
+}
+async function getOrCreateGithubChannel(guild, sourceChannel = null) {
+  return getOrCreateChannelByName(guild, GITHUB_CHANNEL_NAME, 'Automatically collects unique GitHub links from channels.', sourceChannel);
 }
 
 /**

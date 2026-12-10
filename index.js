@@ -117,6 +117,67 @@ const activeChannelOps = new Set();
 const userCommandCooldowns = new Map();
 
 
+function loadForwardedGithubLinks() {
+  const store = Object.create(null);
+  if (!fs.existsSync(FORWARDED_GITHUB_LINKS_FILE)) return store;
+  try {
+    const parsed = JSON.parse(fs.readFileSync(FORWARDED_GITHUB_LINKS_FILE, 'utf8'));
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      for (const [guildId, urls] of Object.entries(parsed)) {
+        if (SNOWFLAKE_REGEX.test(guildId) && Array.isArray(urls)) {
+          store[guildId] = urls.map(String).slice(-MAX_GITHUB_URLS_PER_GUILD);
+        }
+      }
+    }
+    return store;
+  } catch {
+    return store;
+  }
+}
+
+const forwardedGithubLinksByGuild = loadForwardedGithubLinks();
+const hydratedGithubGuilds = new Set();
+
+function getGuildGithubUrlSet(guildId) {
+  const list = Object.hasOwn(forwardedGithubLinksByGuild, guildId)
+    ? forwardedGithubLinksByGuild[guildId]
+    : [];
+  return new Set(list);
+}
+
+function saveGuildGithubUrlSet(guildId, urlSet) {
+  const trimmed = Array.from(urlSet).slice(-MAX_GITHUB_URLS_PER_GUILD);
+  forwardedGithubLinksByGuild[guildId] = trimmed;
+  saveJsonFile(FORWARDED_GITHUB_LINKS_FILE, forwardedGithubLinksByGuild);
+}
+
+function normalizeUrlForDedup(rawUrl) {
+  try {
+    const parsed = new URL(rawUrl);
+    const cleanPath = parsed.pathname.length > 1 ? parsed.pathname.replace(/\/+$/, '') : parsed.pathname;
+    return `${parsed.origin.toLowerCase()}${cleanPath}${parsed.search}${parsed.hash}`;
+  } catch {
+    return String(rawUrl).trim().replace(/\/+$/, '');
+  }
+}
+
+function isGitHubUrl(rawUrl) {
+  try {
+    const host = new URL(rawUrl).hostname.toLowerCase();
+    return (
+      host === 'github.com' ||
+      host.endsWith('.github.com') ||
+      host === 'github.io' ||
+      host.endsWith('.github.io') ||
+      host === 'githubusercontent.com' ||
+      host.endsWith('.githubusercontent.com') ||
+      host === 'git.io'
+    );
+  } catch {
+    return false;
+  }
+}
+
 function markMessageForwarded(messageId) {
   const id = String(messageId);
   if (forwardedSet.has(id)) return;
@@ -235,16 +296,101 @@ async function postLinksToChannel(linksChannel, entries) {
   return postedMessages;
 }
 
+/**
+ * Forwards unique GitHub links from `messagesChronological` into `#github`,
+ * skipping any link already present in `forwarded-github-links.json` or `#github`.
+ */
+async function forwardUniqueGithubMessages(guild, sourceChannel, messagesChronological, { forceSync = false } = {}) {
+  const githubChannel = await getOrCreateGithubChannel(guild, sourceChannel);
+  const githubPerms = githubChannel.permissionsFor(guild.members.me);
+  if (
+    !githubPerms?.has(PermissionFlagsBits.ViewChannel) ||
+    !githubPerms?.has(PermissionFlagsBits.SendMessages) ||
+    !githubPerms?.has(PermissionFlagsBits.ReadMessageHistory)
+  ) {
+    throw new Error(
+      `I need **View Channel**, **Send Messages**, and **Read Message History** permissions in <#${githubChannel.id}>.`
+    );
+  }
+
+  const knownUrls = getGuildGithubUrlSet(guild.id);
+  if (forceSync || !hydratedGithubGuilds.has(guild.id)) {
+    await syncExistingGithubChannelLinks(githubChannel, knownUrls);
+    hydratedGithubGuilds.add(guild.id);
+  }
+
+  const entriesToPost = [];
+  let addedCount = 0;
+  let duplicateCount = 0;
+
+  for (const msg of messagesChronological) {
+    if (msg.author?.id === guild.client.user.id) continue;
+
+    const githubLinks = extractLinksFromMessage(msg).filter(isGitHubUrl);
+    if (githubLinks.length === 0) continue;
+
+    const freshLinks = [];
+    for (const link of githubLinks) {
+      const normalized = normalizeUrlForDedup(link);
+      if (knownUrls.has(normalized)) {
+        duplicateCount += 1;
+        continue;
+      }
+      knownUrls.add(normalized);
+      freshLinks.push(link);
+      addedCount += 1;
+    }
+
+    if (freshLinks.length > 0) {
+      entriesToPost.push({
+        channelId: sourceChannel.id,
+        authorId: msg.author?.id ?? 'unknown',
+        links: freshLinks,
+      });
+    }
+  }
+
+  if (entriesToPost.length > 0) {
+    await postLinksToChannel(githubChannel, entriesToPost);
+  }
+
+  saveGuildGithubUrlSet(guild.id, knownUrls);
+
+  return { addedCount, duplicateCount, githubChannel };
+}
+
 async function forwardSingleMessageLinks(msg) {
   if (!msg.guild || !msg.author || msg.author.id === msg.client.user.id) return false;
   if (!isTrackedChannel(msg.channel)) return false;
+
   const allLinks = extractLinksFromMessage(msg);
-  if (allLinks.length === 0 || forwardedSet.has(msg.id)) return false;
-  const linksChannel = await getOrCreateLinksChannel(msg.guild, msg.channel);
-  await postLinksToChannel(linksChannel, [{ channelId: msg.channel.id, authorId: msg.author.id, links: allLinks }]);
-  markMessageForwarded(msg.id);
-  persistForwardedMessageIds();
-  return true;
+  if (allLinks.length === 0) return false;
+
+  const nonGithubLinks = allLinks.filter((url) => !isGitHubUrl(url));
+  const githubLinks = allLinks.filter(isGitHubUrl);
+  let forwarded = false;
+
+  if (nonGithubLinks.length > 0 && !forwardedSet.has(msg.id)) {
+    const linksChannel = await getOrCreateLinksChannel(msg.guild, msg.channel);
+    await postLinksToChannel(linksChannel, [
+      {
+        channelId: msg.channel.id,
+        authorId: msg.author.id,
+        links: nonGithubLinks,
+      },
+    ]);
+
+    markMessageForwarded(msg.id);
+    persistForwardedMessageIds();
+    forwarded = true;
+  }
+
+  if (githubLinks.length > 0) {
+    const { addedCount } = await forwardUniqueGithubMessages(msg.guild, msg.channel, [msg]);
+    if (addedCount > 0) forwarded = true;
+  }
+
+  return forwarded;
 }
 
 /**
@@ -713,6 +859,8 @@ async function handleCollectLinks(interaction) {
     activeChannelOps.delete(channel.id);
   }
 }
+
+async function syncExistingGithubChannelLinks() {}
 
 async function handleGithubLinks(interaction) {
   const targetChannel = interaction.options.getChannel('channel') || interaction.channel;

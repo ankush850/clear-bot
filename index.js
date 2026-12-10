@@ -169,6 +169,21 @@ async function getOrCreateLinksChannel(guild, sourceChannel = null) {
   return targetChannel;
 }
 
+async function getOrCreateGithubChannel(guild, sourceChannel = null) {
+  let targetChannel = guild.channels.cache.find(
+    (ch) => ch.type === ChannelType.GuildText && ch.name.toLowerCase() === GITHUB_CHANNEL_NAME
+  );
+  if (!targetChannel) {
+    targetChannel = await guild.channels.create({
+      name: GITHUB_CHANNEL_NAME,
+      type: ChannelType.GuildText,
+      parent: sourceChannel?.parentId ?? undefined,
+      topic: 'Automatically collects unique GitHub links from channels.',
+    });
+  }
+  return targetChannel;
+}
+
 /**
  * Sends collected link entries to #links, splitting into <= 2000-char messages.
  */
@@ -232,37 +247,89 @@ async function forwardSingleMessageLinks(msg) {
   return true;
 }
 
-async function collectAndForwardChannelLinks(channel, maxMessages = null) {
-  if (!channel.guild || isLinksChannel(channel)) return { linksCount: 0, linksChannel: null };
+/**
+ * Scans a channel's existing messages and copies non-GitHub links into `#links`
+ * (and optionally unique GitHub links into `#github`) in chronological order.
+ */
+async function collectAndForwardChannelLinks(
+  channel,
+  maxMessages = null,
+  { includeGithub = false } = {}
+) {
+  if (!channel.guild || isLinksChannel(channel) || isGithubChannel(channel)) {
+    return { linksCount: 0, githubLinksCount: 0, messagesSaved: 0, linksChannel: null, githubChannel: null };
+  }
+
+  const collectedMessages = [];
   const collectedLinksEntries = [];
   let beforeId;
   let scanned = 0;
+
   while (maxMessages === null || scanned < maxMessages) {
     const fetchLimit = maxMessages === null ? 100 : Math.min(100, maxMessages - scanned);
-    const batch = await channel.messages.fetch(beforeId ? { limit: fetchLimit, before: beforeId } : { limit: fetchLimit });
+    const fetchOptions = beforeId ? { limit: fetchLimit, before: beforeId } : { limit: fetchLimit };
+    const batch = await channel.messages.fetch(fetchOptions);
+
     if (batch.size === 0) break;
     beforeId = batch.last().id;
     scanned += batch.size;
+
     for (const msg of batch.values()) {
-      if (msg.author?.id === channel.client.user.id || forwardedSet.has(msg.id)) continue;
-      const links = extractLinksFromMessage(msg);
-      if (links.length > 0) collectedLinksEntries.push({ id: msg.id, channelId: channel.id, authorId: msg.author?.id ?? 'unknown', links });
+      if (msg.author?.id === channel.client.user.id) continue;
+      collectedMessages.push(msg);
+
+      if (forwardedSet.has(msg.id)) continue;
+
+      const nonGithubLinks = extractLinksFromMessage(msg).filter((url) => !isGitHubUrl(url));
+      if (nonGithubLinks.length > 0) {
+        collectedLinksEntries.push({
+          id: msg.id,
+          channelId: channel.id,
+          authorId: msg.author?.id ?? 'unknown',
+          links: nonGithubLinks,
+        });
+      }
     }
+
     if (batch.size < fetchLimit) break;
   }
+
   let linksCount = 0;
   let linksChannel = null;
+
   if (collectedLinksEntries.length > 0) {
     collectedLinksEntries.reverse();
     linksChannel = await getOrCreateLinksChannel(channel.guild, channel);
     await postLinksToChannel(linksChannel, collectedLinksEntries);
+
     for (const item of collectedLinksEntries) {
       linksCount += item.links.length;
       markMessageForwarded(item.id);
     }
     persistForwardedMessageIds();
   }
-  return { linksCount, linksChannel };
+
+  let githubLinksCount = 0;
+  let githubChannel = null;
+
+  if (includeGithub && collectedMessages.length > 0) {
+    collectedMessages.reverse();
+    const ghResult = await forwardUniqueGithubMessages(
+      channel.guild,
+      channel,
+      collectedMessages
+    );
+    githubLinksCount = ghResult.addedCount;
+    githubChannel = ghResult.githubChannel;
+  }
+
+  return {
+    linksCount,
+    githubLinksCount,
+    messagesSaved: collectedLinksEntries.length,
+    linksChannel,
+    githubChannel,
+  };
 }
 
 function isProtectedMessage(msg, extraProtected = []) {
@@ -274,32 +341,59 @@ function isProtectedMessage(msg, extraProtected = []) {
   return activeList.some((entry) => entry === authorId || (authorUsername !== null && authorUsername === entry));
 }
 
+/**
+ * Deletes up to `limit` non-protected messages (or all non-protected messages if `limit` is null).
+ * Saves any unforwarded links from messages before deleting them if the channel is tracked.
+ */
 async function clearChannelMessages(channel, limit, extraProtected = [], onProgress) {
   let deletedCount = 0;
   let skippedCount = 0;
   let savedLinksCount = 0;
+  let savedGithubLinksCount = 0;
   let remaining = limit;
   let beforeId;
   let lastProgressUpdate = 0;
   const shouldSaveLinks = isTrackedChannel(channel);
+
   while (remaining === null || remaining > 0) {
     const fetchLimit = 100;
-    const messages = await channel.messages.fetch(beforeId ? { limit: fetchLimit, before: beforeId } : { limit: fetchLimit });
+    const fetchOptions = beforeId ? { limit: fetchLimit, before: beforeId } : { limit: fetchLimit };
+    const messages = await channel.messages.fetch(fetchOptions);
+
     if (messages.size === 0) break;
+
     beforeId = messages.last().id;
+
     let candidates = Array.from(messages.values()).filter((msg) => {
-      if (isProtectedMessage(msg, extraProtected)) { skippedCount += 1; return false; }
+      if (isProtectedMessage(msg, extraProtected)) {
+        skippedCount += 1;
+        return false;
+      }
       return true;
     });
-    if (remaining !== null && candidates.length > remaining) candidates = candidates.slice(0, remaining);
+
+    if (remaining !== null && candidates.length > remaining) {
+      candidates = candidates.slice(0, remaining);
+    }
+
     if (shouldSaveLinks && candidates.length > 0) {
       const chronologicalCandidates = [...candidates].reverse();
       const unsavedEntries = [];
       for (const msg of chronologicalCandidates) {
-        if (msg.author?.id === channel.client.user.id || forwardedSet.has(msg.id)) continue;
-        const links = extractLinksFromMessage(msg);
-        if (links.length > 0) unsavedEntries.push({ id: msg.id, channelId: channel.id, authorId: msg.author?.id ?? 'unknown', links });
+        if (msg.author?.id === channel.client.user.id) continue;
+        if (forwardedSet.has(msg.id)) continue;
+
+        const nonGithubLinks = extractLinksFromMessage(msg).filter((url) => !isGitHubUrl(url));
+        if (nonGithubLinks.length > 0) {
+          unsavedEntries.push({
+            id: msg.id,
+            channelId: channel.id,
+            authorId: msg.author?.id ?? 'unknown',
+            links: nonGithubLinks,
+          });
+        }
       }
+
       if (unsavedEntries.length > 0) {
         try {
           const linksChannel = await getOrCreateLinksChannel(channel.guild, channel);
@@ -313,10 +407,23 @@ async function clearChannelMessages(channel, limit, extraProtected = [], onProgr
           console.error('Failed to back up links before deleting:', err.message);
         }
       }
+
+      try {
+        const { addedCount } = await forwardUniqueGithubMessages(
+          channel.guild,
+          channel,
+          chronologicalCandidates
+        );
+        savedGithubLinksCount += addedCount;
+      } catch (err) {
+        console.error('Failed to back up GitHub links before deleting:', err.message);
+      }
     }
+
     const now = Date.now();
     const recent = candidates.filter((msg) => now - msg.createdTimestamp < FOURTEEN_DAYS_MS);
     const older = candidates.filter((msg) => now - msg.createdTimestamp >= FOURTEEN_DAYS_MS);
+
     if (recent.length > 0) {
       if (recent.length === 1) {
         const res = await recent[0].delete().catch(() => null);
@@ -328,19 +435,29 @@ async function clearChannelMessages(channel, limit, extraProtected = [], onProgr
         if (remaining !== null) remaining -= recent.length;
       }
     }
+
     for (const msg of older) {
       const res = await msg.delete().catch(() => null);
       if (res) deletedCount += 1;
       if (remaining !== null) remaining -= 1;
+
       if (onProgress && Date.now() - lastProgressUpdate > 3000) {
         lastProgressUpdate = Date.now();
         await onProgress(deletedCount, skippedCount);
       }
+
       await sleep(SLEEP_MS);
     }
+
+    if (onProgress && Date.now() - lastProgressUpdate > 3000) {
+      lastProgressUpdate = Date.now();
+      await onProgress(deletedCount, skippedCount);
+    }
+
     if (messages.size < fetchLimit) break;
   }
-  return { deletedCount, skippedCount, savedLinksCount, savedGithubLinksCount: 0 };
+
+  return { deletedCount, skippedCount, savedLinksCount, savedGithubLinksCount };
 }
 
 async function handleClear(interaction) {
@@ -597,6 +714,116 @@ async function handleCollectLinks(interaction) {
   }
 }
 
+async function handleGithubLinks(interaction) {
+  const targetChannel = interaction.options.getChannel('channel') || interaction.channel;
+
+  if (!targetChannel || !targetChannel.isTextBased() || targetChannel.isDMBased()) {
+    return interaction.reply({
+      content: 'Please choose a valid server text channel.',
+      flags: MessageFlags.Ephemeral,
+    });
+  }
+
+  if (!interaction.memberPermissions?.has(PermissionFlagsBits.ManageMessages)) {
+    return interaction.reply({
+      content: 'You need the **Manage Messages** permission to use `/github-links`.',
+      flags: MessageFlags.Ephemeral,
+    });
+  }
+
+  if (isGithubChannel(targetChannel)) {
+    return interaction.reply({
+      content: `Cannot collect from #${GITHUB_CHANNEL_NAME} into itself. Choose or run this in another channel.`,
+      flags: MessageFlags.Ephemeral,
+    });
+  }
+
+  const botPermissions = targetChannel.permissionsFor(interaction.guild.members.me);
+  if (
+    !botPermissions?.has(PermissionFlagsBits.ViewChannel) ||
+    !botPermissions?.has(PermissionFlagsBits.ReadMessageHistory)
+  ) {
+    return interaction.reply({
+      content: `I need **View Channel** and **Read Message History** permissions in <#${targetChannel.id}>.`,
+      flags: MessageFlags.Ephemeral,
+    });
+  }
+
+  if (!checkUserCooldown(interaction, 'github-links')) {
+    return interaction.reply({
+      content: 'Please wait a few seconds before running `/github-links` again.',
+      flags: MessageFlags.Ephemeral,
+    });
+  }
+
+  if (activeChannelOps.has(targetChannel.id)) {
+    return interaction.reply({
+      content: 'Another clear or link-scan operation is already running in that channel.',
+      flags: MessageFlags.Ephemeral,
+    });
+  }
+
+  activeChannelOps.add(targetChannel.id);
+  await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+
+  try {
+    const messagesChronological = [];
+    let beforeId;
+
+    while (true) {
+      const fetchOptions = beforeId ? { limit: 100, before: beforeId } : { limit: 100 };
+      const batch = await targetChannel.messages.fetch(fetchOptions);
+      if (batch.size === 0) break;
+
+      beforeId = batch.last().id;
+      for (const msg of batch.values()) {
+        messagesChronological.push(msg);
+      }
+
+      if (batch.size < 100) break;
+    }
+
+    messagesChronological.reverse();
+
+    const { addedCount, duplicateCount, githubChannel } = await forwardUniqueGithubMessages(
+      interaction.guild,
+      targetChannel,
+      messagesChronological,
+      { forceSync: true }
+    );
+
+    if (addedCount === 0 && duplicateCount === 0) {
+      return interaction.editReply(`No GitHub links found in <#${targetChannel.id}>.`);
+    }
+
+    if (addedCount === 0) {
+      return interaction.editReply(
+        `No new GitHub links to copy from <#${targetChannel.id}> — all **${duplicateCount}** link${
+          duplicateCount === 1 ? '' : 's'
+        } were already in <#${githubChannel.id}>.`
+      );
+    }
+
+    const dupNote =
+      duplicateCount > 0
+        ? ` Skipped **${duplicateCount}** duplicate link${duplicateCount === 1 ? '' : 's'} already pasted.`
+        : '';
+
+    await interaction.editReply(
+      `Copied **${addedCount}** new GitHub link${addedCount === 1 ? '' : 's'} from <#${targetChannel.id}> to <#${githubChannel.id}>.${dupNote}`
+    );
+  } catch (error) {
+    console.error('Error in /github-links:', error);
+    const safeMsg =
+      error.message?.startsWith('Missing ') || error.message?.startsWith('I need ')
+        ? error.message
+        : 'Something went wrong while collecting GitHub links. Check my permissions and try again.';
+    await interaction.editReply(safeMsg).catch(() => null);
+  } finally {
+    activeChannelOps.delete(targetChannel.id);
+  }
+}
+
 async function handleNuke(interaction) {
   const channel = interaction.channel;
 
@@ -817,6 +1044,8 @@ client.on('interactionCreate', async (interaction) => {
   else if (interaction.commandName === 'protect') await handleProtect(interaction);
 
   else if (interaction.commandName === 'collectlinks') await handleCollectLinks(interaction);
+
+  else if (interaction.commandName === 'github-links') await handleGithubLinks(interaction);
 
   else if (interaction.commandName === 'nuke') await handleNuke(interaction);
 

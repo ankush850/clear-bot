@@ -71,6 +71,19 @@ const commands = [
     .setDMPermission(false),
 
   new SlashCommandBuilder()
+    .setName('github-links')
+    .setDescription('Collect unique GitHub links from a channel and paste them into #github.')
+    .addChannelOption((option) =>
+      option
+        .setName('channel')
+        .setDescription('Source channel to scan (defaults to the current channel).')
+        .addChannelTypes(ChannelType.GuildText)
+        .setRequired(false)
+    )
+    .setDefaultMemberPermissions(PermissionFlagsBits.ManageMessages)
+    .setDMPermission(false),
+
+  new SlashCommandBuilder()
     .setName('nuke')
     .setDescription('Instantly wipe this channel by cloning it and deleting the original.')
     .setDefaultMemberPermissions(PermissionFlagsBits.ManageChannels)

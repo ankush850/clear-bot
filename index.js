@@ -860,7 +860,31 @@ async function handleCollectLinks(interaction) {
   }
 }
 
-async function syncExistingGithubChannelLinks() {}
+/**
+ * Hydrates `knownUrlsSet` with any GitHub links already present in `#github`
+ * so previously pasted links are never posted again.
+ */
+async function syncExistingGithubChannelLinks(githubChannel, knownUrlsSet) {
+  let beforeId;
+
+  while (true) {
+    const fetchOptions = beforeId ? { limit: 100, before: beforeId } : { limit: 100 };
+    const batch = await githubChannel.messages.fetch(fetchOptions);
+    if (batch.size === 0) break;
+
+    beforeId = batch.last().id;
+
+    for (const msg of batch.values()) {
+      for (const link of extractLinksFromMessage(msg)) {
+        if (isGitHubUrl(link)) {
+          knownUrlsSet.add(normalizeUrlForDedup(link));
+        }
+      }
+    }
+
+    if (batch.size < 100) break;
+  }
+}
 
 async function handleGithubLinks(interaction) {
   const targetChannel = interaction.options.getChannel('channel') || interaction.channel;

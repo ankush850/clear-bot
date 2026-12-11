@@ -246,26 +246,65 @@ async function getOrCreateChannelByName(guild, channelName, topic, sourceChannel
         throw new Error(`Missing Manage Channels permission to create #${channelName}.`);
       }
 
+      // If the source channel is private, mirror its permission overwrites so private links don't leak to @everyone.
+      const isSourcePrivate =
+        sourceChannel &&
+        !sourceChannel.permissionsFor(guild.roles.everyone)?.has(PermissionFlagsBits.ViewChannel);
+
+      const permissionOverwrites = isSourcePrivate
+        ? [
+            ...sourceChannel.permissionOverwrites.cache.map((ow) => ({
+              id: ow.id,
+              type: ow.type,
+              allow: ow.allow.bitfield,
+              deny: ow.deny.bitfield,
+            })),
+            {
+              id: botMember.id,
+              allow: [
+                PermissionFlagsBits.ViewChannel,
+                PermissionFlagsBits.SendMessages,
+                PermissionFlagsBits.ReadMessageHistory,
+              ],
+            },
+          ]
+        : undefined;
+
       targetChannel = await guild.channels.create({
         name: channelName,
         type: ChannelType.GuildText,
         parent: sourceChannel?.parentId ?? undefined,
+        permissionOverwrites,
         topic,
         reason: `Created #${channelName} channel for link tracking`,
       });
     }
+
     return targetChannel;
   })().finally(() => {
     channelCreationLocks.delete(lockKey);
   });
+
   channelCreationLocks.set(lockKey, promise);
   return promise;
 }
+
 async function getOrCreateLinksChannel(guild, sourceChannel = null) {
-  return getOrCreateChannelByName(guild, LINKS_CHANNEL_NAME, 'Automatically collects links shared in tracked channels.', sourceChannel);
+  return getOrCreateChannelByName(
+    guild,
+    LINKS_CHANNEL_NAME,
+    'Automatically collects links shared in tracked channels.',
+    sourceChannel
+  );
 }
+
 async function getOrCreateGithubChannel(guild, sourceChannel = null) {
-  return getOrCreateChannelByName(guild, GITHUB_CHANNEL_NAME, 'Automatically collects unique GitHub links from channels.', sourceChannel);
+  return getOrCreateChannelByName(
+    guild,
+    GITHUB_CHANNEL_NAME,
+    'Automatically collects unique GitHub links from channels.',
+    sourceChannel
+  );
 }
 
 /**

@@ -193,26 +193,71 @@ function persistForwardedMessageIds() {
   saveJsonFile(FORWARDED_LINKS_FILE, forwardedMessageIds);
 }
 
+/**
+ * Validates and cleans a candidate URL. Rejects non-HTTP(S), oversized URLs,
+ * and URLs containing embedded userinfo credentials.
+ */
+function sanitizeUrl(rawUrl) {
+  const stripped = String(rawUrl)
+    .replace(/[\u0000-\u001F\u007F\u200B-\u200D\uFEFF]/g, '')
+    .replace(/[.,!?;:'")\]]+$/, '');
+
+  if (!stripped || stripped.length > MAX_URL_LENGTH) return null;
+
+  try {
+    const parsed = new URL(stripped);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
+    if (parsed.username || parsed.password) return null;
+    return stripped;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Extracts validated HTTP/HTTPS URLs from a message's content and embeds.
+ */
 function extractLinksFromMessage(msg) {
   const found = new Set();
+
   if (msg.content) {
     const matches = msg.content.match(URL_REGEX) || [];
-    for (const rawUrl of matches) found.add(rawUrl.replace(/[.,!?;:'")\]]+$/, ''));
+    for (const rawUrl of matches) {
+      const safe = sanitizeUrl(rawUrl);
+      if (safe) found.add(safe);
+    }
   }
+
+  if (found.size === 0 && Array.isArray(msg.embeds) && msg.embeds.length > 0) {
+    for (const embed of msg.embeds) {
+      if (embed.url) {
+        const safe = sanitizeUrl(embed.url);
+        if (safe) found.add(safe);
+      }
+    }
+  }
+
   return Array.from(found);
 }
+
 function isLinksChannel(channel) {
   return Boolean(channel?.name && channel.name.toLowerCase() === LINKS_CHANNEL_NAME);
 }
+
 function isGithubChannel(channel) {
   return Boolean(channel?.name && channel.name.toLowerCase() === GITHUB_CHANNEL_NAME);
 }
+
 function isTrackedChannel(channel) {
   if (!channel || !channel.isTextBased() || channel.isDMBased()) return false;
   if (isLinksChannel(channel) || isGithubChannel(channel)) return false;
-  if (trackedChannels.length === 0) return true;
-  const ids = [channel.id, channel.name].filter(Boolean).map((v) => String(v).toLowerCase());
-  return trackedChannels.some((entry) => ids.includes(entry));
+  if (trackedChannels.length === 0) return true; // empty = track all text channels
+
+  const channelIdentifiers = [channel.id, channel.name]
+    .filter(Boolean)
+    .map((v) => String(v).toLowerCase());
+
+  return trackedChannels.some((entry) => channelIdentifiers.includes(entry));
 }
 
 /**

@@ -540,13 +540,29 @@ async function collectAndForwardChannelLinks(
   };
 }
 
+/**
+ * Checks whether a message belongs to any protected user ID or exact Discord username.
+ * Does NOT match mutable display names or nicknames to prevent spoofing.
+ */
 function isProtectedMessage(msg, extraProtected = []) {
-  if (!msg.author) return false;
-  const activeList = extraProtected.length > 0 ? [...protectedUsers, ...extraProtected.map(normalizeEntry)] : protectedUsers;
+  if (!msg.author || msg.webhookId || msg.author.system) return false;
+
+  const activeList =
+    extraProtected.length > 0
+      ? [...protectedUsers, ...extraProtected.map(normalizeEntry)]
+      : protectedUsers;
+
   if (activeList.length === 0) return false;
+
   const authorId = msg.author.id;
   const authorUsername = msg.author.username ? msg.author.username.toLowerCase() : null;
-  return activeList.some((entry) => entry === authorId || (authorUsername !== null && authorUsername === entry));
+
+  return activeList.some((entry) => {
+    if (SNOWFLAKE_REGEX.test(entry)) {
+      return authorId === entry;
+    }
+    return authorUsername !== null && authorUsername === entry;
+  });
 }
 
 /**

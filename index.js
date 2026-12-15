@@ -1454,12 +1454,84 @@ client.on('interactionCreate', async (interaction) => {
 
 });
 
+let healthServer = null;
+let isShuttingDown = false;
+
+function startOptionalHealthServer() {
+  if (!PORT) return;
+  const parsedPort = Number(PORT);
+  if (!Number.isInteger(parsedPort) || parsedPort <= 0 || parsedPort > 65535) {
+    console.warn(`Ignoring invalid PORT value: ${PORT}`);
+    return;
+  }
+
+  healthServer = http.createServer((req, res) => {
+    if (req.url === '/' || req.url === '/health') {
+      const ready = client.isReady();
+      res.writeHead(ready ? 200 : 503, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ status: ready ? 'ok' : 'starting', ready }));
+      return;
+    }
+    res.writeHead(404, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ error: 'Not found' }));
+  });
+
+  healthServer.listen(parsedPort, '0.0.0.0', () => {
+    console.log(`Health check server listening on 0.0.0.0:${parsedPort} (/health)`);
+  });
+}
+
 async function shutdownBot(reason, exitCode = 0) {
-  console.log(`Shutting down (${reason})...`);
+  if (isShuttingDown) return;
+  isShuttingDown = true;
+
+  console.log(`Shutting down bot (${reason})...`);
+  if (healthServer) {
+    await new Promise((resolve) => healthServer.close(resolve));
+  }
   await client.destroy().catch(() => null);
   process.exit(exitCode);
 }
+
+process.on('SIGINT', () => shutdownBot('SIGINT', 0));
+process.on('SIGTERM', () => shutdownBot('SIGTERM', 0));
+process.on('unhandledRejection', (error) => {
+  console.error('Unhandled promise rejection:', error);
+});
+
 (async () => {
   await promptAtStartup();
-  await client.login(DISCORD_TOKEN);
+
+  if (String(AUTO_DEPLOY_COMMANDS).toLowerCase() === 'true') {
+    if (!CLIENT_ID) {
+      console.warn('AUTO_DEPLOY_COMMANDS=true skipped because CLIENT_ID is not set.');
+    } else {
+      try {
+        const res = await registerSlashCommands({
+          token: DISCORD_TOKEN,
+          clientId: CLIENT_ID,
+          guildId: GUILD_ID,
+        });
+        console.log(`Auto-registered ${res.count} ${res.scope} slash command(s).`);
+      } catch (err) {
+        console.error('Auto-deploy slash commands failed:', err.message);
+      }
+    }
+  }
+
+  startOptionalHealthServer();
+
+  try {
+    await client.login(DISCORD_TOKEN);
+  } catch (error) {
+    if (String(error?.message).toLowerCase().includes('disallowed intents')) {
+      console.error(
+        '\nLogin failed: "Message Content Intent" is disabled for your bot.\n' +
+          'Enable it in Discord Developer Portal -> Your App -> Bot -> Privileged Gateway Intents -> Message Content Intent -> Save Changes.\n'
+      );
+    } else {
+      console.error('Failed to log in:', error);
+    }
+    await shutdownBot('login-failure', 1);
+  }
 })();

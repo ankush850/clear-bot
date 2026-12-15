@@ -918,7 +918,14 @@ async function handleProtect(interaction) {
   }
 }
 
-function checkUserCooldown() { return true; }
+function checkUserCooldown(interaction, commandName) {
+  const key = `${interaction.user.id}:${commandName}`;
+  const now = Date.now();
+  const lastUsed = userCommandCooldowns.get(key) || 0;
+  if (now - lastUsed < COMMAND_COOLDOWN_MS) return false;
+  userCommandCooldowns.set(key, now);
+  return true;
+}
 
 async function handleCollectLinks(interaction) {
   const channel = interaction.channel;

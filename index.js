@@ -35,7 +35,8 @@ if (!DISCORD_TOKEN) {
 }
 
 
-const DATA_DIR = __dirname;
+fs.mkdirSync(DATA_DIR, { recursive: true });
+
 const FOURTEEN_DAYS_MS = 14 * 24 * 60 * 60 * 1000;
 const SLEEP_MS = 350;
 const MAX_FORWARDED_IDS = 5000;
@@ -74,9 +75,13 @@ function parseEntries(raw) {
 
 function loadListConfig(filePath, envValue) {
   const combined = new Set();
+
   if (envValue) {
-    for (const entry of parseEntries(envValue)) combined.add(entry);
+    for (const entry of parseEntries(envValue)) {
+      combined.add(entry);
+    }
   }
+
   if (fs.existsSync(filePath)) {
     try {
       const saved = JSON.parse(fs.readFileSync(filePath, 'utf8'));
@@ -90,11 +95,14 @@ function loadListConfig(filePath, envValue) {
       console.warn(`Could not read ${path.basename(filePath)}:`, error.message);
     }
   }
+
   return Array.from(combined);
 }
 
 function saveJsonFile(filePath, data) {
-  fs.writeFileSync(filePath, JSON.stringify(data, null, 2), 'utf8');
+  const tmpPath = `${filePath}.tmp`;
+  fs.writeFileSync(tmpPath, JSON.stringify(data, null, 2), { encoding: 'utf8', mode: 0o600 });
+  fs.renameSync(tmpPath, filePath);
 }
 
 function loadForwardedMessageIds() {
@@ -108,14 +116,15 @@ function loadForwardedMessageIds() {
 }
 
 let protectedUsers = loadListConfig(PROTECTED_FILE, PROTECTED_USERS);
-let trackedChannels = loadListConfig(TRACKED_CHANNELS_FILE, TRACKED_CHANNELS).filter((ch) => ch !== 'all');
+let trackedChannels = loadListConfig(TRACKED_CHANNELS_FILE, TRACKED_CHANNELS).filter(
+  (ch) => ch !== 'all'
+);
 const botOwnerIds = new Set(parseEntries(BOT_OWNER_ID).filter((id) => SNOWFLAKE_REGEX.test(id)));
 const forwardedMessageIds = loadForwardedMessageIds();
 const forwardedSet = new Set(forwardedMessageIds);
 const channelCreationLocks = new Map();
 const activeChannelOps = new Set();
 const userCommandCooldowns = new Map();
-
 
 function loadForwardedGithubLinks() {
   const store = Object.create(null);

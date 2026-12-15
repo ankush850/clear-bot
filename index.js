@@ -1312,7 +1312,26 @@ const client = new Client({
 });
 
 function isAuthorizedToStop(interaction) {
-  return Boolean(interaction.memberPermissions?.has(PermissionFlagsBits.Administrator));
+  const userId = interaction.user.id;
+
+  if (botOwnerIds.size > 0) {
+    return botOwnerIds.has(userId);
+  }
+
+  const appOwner = interaction.client.application?.owner;
+  if (appOwner) {
+    // User owner
+    if (appOwner.id === userId) return true;
+    // Team owner
+    if (appOwner.members?.has(userId)) return true;
+    return false;
+  }
+
+  // Fallback if application owner wasn't fetched: require both server ownership and Administrator
+  return (
+    interaction.guild?.ownerId === userId &&
+    Boolean(interaction.memberPermissions?.has(PermissionFlagsBits.Administrator))
+  );
 }
 
 async function handleStop(interaction) {

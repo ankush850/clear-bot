@@ -88,8 +88,17 @@ const commands = [
     .setDescription('Instantly wipe this channel by cloning it and deleting the original.')
     .setDefaultMemberPermissions(PermissionFlagsBits.ManageChannels)
     .setDMPermission(false),
+
+  new SlashCommandBuilder()
+    .setName('stop')
+    .setDescription('Shut down and take the bot offline (Bot Owner only).')
+    .setDefaultMemberPermissions(PermissionFlagsBits.Administrator)
+    .setDMPermission(false),
 ].map((cmd) => cmd.toJSON());
 
+/**
+ * Registers slash commands with Discord (guild-scoped if `guildId` is set, otherwise global).
+ */
 async function registerSlashCommands({ token, clientId, guildId }) {
   if (!token || !clientId) {
     throw new Error('Missing DISCORD_TOKEN or CLIENT_ID for command registration.');

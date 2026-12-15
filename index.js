@@ -1311,6 +1311,77 @@ const client = new Client({
   allowedMentions: { parse: [], repliedUser: false },
 });
 
+function isAuthorizedToStop(interaction) {
+  return Boolean(interaction.memberPermissions?.has(PermissionFlagsBits.Administrator));
+}
+
+async function handleStop(interaction) {
+  if (!isAuthorizedToStop(interaction)) {
+    console.warn(
+      `[SECURITY] Unauthorized /stop attempt by ${interaction.user.tag} (${interaction.user.id}) in guild ${interaction.guildId}`
+    );
+    return interaction.reply({
+      content: 'Only the **Bot Owner** can stop the bot.',
+      flags: MessageFlags.Ephemeral,
+    });
+  }
+
+  const confirmButton = new ButtonBuilder()
+    .setCustomId('stop_confirm')
+    .setLabel('Yes, stop bot')
+    .setStyle(ButtonStyle.Danger);
+
+  const cancelButton = new ButtonBuilder()
+    .setCustomId('stop_cancel')
+    .setLabel('Cancel')
+    .setStyle(ButtonStyle.Secondary);
+
+  const row = new ActionRowBuilder().addComponents(confirmButton, cancelButton);
+
+  const reply = await interaction.reply({
+    content:
+      'Are you sure you want to **stop** the bot?\n' +
+      'It will go offline until you start it again from your terminal or host.',
+    components: [row],
+    flags: MessageFlags.Ephemeral,
+  });
+
+  try {
+    const confirmation = await reply.awaitMessageComponent({
+      componentType: ComponentType.Button,
+      filter: (i) => i.user.id === interaction.user.id,
+      time: 30_000,
+    });
+
+    if (confirmation.customId === 'stop_cancel') {
+      return confirmation.update({
+        content: 'Stop cancelled. Bot is still running.',
+        components: [],
+      });
+    }
+
+    await confirmation.update({
+      content: 'Stopping the bot... Goodbye!',
+      components: [],
+    });
+
+    console.log(`Bot stopped via /stop by ${interaction.user.tag} (${interaction.user.id}).`);
+    await shutdownBot('slash-stop', 0);
+  } catch (error) {
+    if (error.code === 'InteractionCollectorError') {
+      await interaction
+        .editReply({ content: 'Stop confirmation timed out.', components: [] })
+        .catch(() => null);
+      return;
+    }
+
+    console.error('Error in /stop:', error);
+    await interaction
+      .editReply({ content: 'Failed to stop the bot cleanly.', components: [] })
+      .catch(() => null);
+  }
+}
+
 client.once('ready', async () => {
   await client.application?.fetch().catch(() => null);
   console.log(`Logged in as ${client.user.tag}`);
@@ -1343,6 +1414,8 @@ client.on('interactionCreate', async (interaction) => {
   else if (interaction.commandName === 'github-links') await handleGithubLinks(interaction);
 
   else if (interaction.commandName === 'nuke') await handleNuke(interaction);
+
+  else if (interaction.commandName === 'stop') await handleStop(interaction);
 
 });
 

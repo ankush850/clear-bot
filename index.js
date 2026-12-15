@@ -34,7 +34,7 @@ if (!DISCORD_TOKEN) {
   process.exit(1);
 }
 
-
+const DATA_DIR = RAW_DATA_DIR ? path.resolve(RAW_DATA_DIR) : __dirname;
 fs.mkdirSync(DATA_DIR, { recursive: true });
 
 const FOURTEEN_DAYS_MS = 14 * 24 * 60 * 60 * 1000;
@@ -1440,18 +1440,20 @@ client.on('messageCreate', async (msg) => {
 
 client.on('interactionCreate', async (interaction) => {
   if (!interaction.isChatInputCommand()) return;
-  if (interaction.commandName === 'clear') await handleClear(interaction);
 
-  else if (interaction.commandName === 'protect') await handleProtect(interaction);
-
-  else if (interaction.commandName === 'collectlinks') await handleCollectLinks(interaction);
-
-  else if (interaction.commandName === 'github-links') await handleGithubLinks(interaction);
-
-  else if (interaction.commandName === 'nuke') await handleNuke(interaction);
-
-  else if (interaction.commandName === 'stop') await handleStop(interaction);
-
+  if (interaction.commandName === 'clear') {
+    await handleClear(interaction);
+  } else if (interaction.commandName === 'protect') {
+    await handleProtect(interaction);
+  } else if (interaction.commandName === 'collectlinks') {
+    await handleCollectLinks(interaction);
+  } else if (interaction.commandName === 'github-links') {
+    await handleGithubLinks(interaction);
+  } else if (interaction.commandName === 'nuke') {
+    await handleNuke(interaction);
+  } else if (interaction.commandName === 'stop') {
+    await handleStop(interaction);
+  }
 });
 
 let healthServer = null;

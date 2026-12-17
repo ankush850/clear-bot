@@ -1,0 +1,21 @@
+# Discord Clear & Link Tracker Bot
+
+A security-hardened Node.js (`discord.js` v14) bot that:
+1. Clears channel messages (including messages older than 14 days) while protecting chosen users.
+2. Tracks links in real time and before clears: non-GitHub links go to `#links`, and GitHub links go exclusively to `#github` (auto-creating either channel if missing).
+3. Collects unique GitHub links on demand via `/github-links` with duplicate prevention.
+4. Supports clean bot shutdown via `/stop` (restricted to the Bot Owner).
+
+---
+
+## Features & Slash Commands
+
+| Command | Permission | Description |
+| --- | --- | --- |
+| `/clear [amount] [keep_user]` | Manage Messages | Deletes messages (bulk delete + fallback for >14-day messages), skips protected users, and backs up unsaved links to `#links` / `#github` before deleting. |
+| `/protect add/remove/list` | Manage Messages | Manage protected User IDs or usernames from Discord. |
+| `/collectlinks` | Manage Messages | Scans the current channel and copies unforwarded non-GitHub links into `#links`. |
+| `/github-links [channel]` | Manage Messages | Collects GitHub links (`github.com`, `gist.github.com`, `*.github.io`, `githubusercontent.com`, `git.io`) into `#github` and never pastes the same link twice. |
+| `/nuke` | Manage Channels | Saves unsaved links to `#links` / `#github`, then clones the channel and deletes the original (with confirmation). |
+| `/stop` | Bot Owner (`BOT_OWNER_ID` or App Owner) | Confirms and cleanly shuts down the bot process. |
+

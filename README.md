@@ -19,3 +19,16 @@ A security-hardened Node.js (`discord.js` v14) bot that:
 | `/nuke` | Manage Channels | Saves unsaved links to `#links` / `#github`, then clones the channel and deletes the original (with confirmation). |
 | `/stop` | Bot Owner (`BOT_OWNER_ID` or App Owner) | Confirms and cleanly shuts down the bot process. |
 
+---
+
+## Discord Developer Portal Setup
+
+1. Create an app at the [Discord Developer Portal](https://discord.com/developers/applications) and copy:
+   - **Bot Token** (`Bot` → `Reset Token`)
+   - **Application ID** (`General Information` → `Application ID`)
+2. Under **Bot → Privileged Gateway Intents**, enable **Message Content Intent** and click **Save Changes** (required to read links in messages).
+3. Under **OAuth2 → URL Generator**:
+   - **Scopes**: `bot`, `applications.commands`
+   - **Bot Permissions**: `View Channels`, `Send Messages`, `Read Message History`, `Manage Messages`, `Manage Channels`
+   - Open the generated URL to invite the bot to your server.
+

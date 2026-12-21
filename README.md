@@ -55,3 +55,43 @@ When started in an interactive terminal, the bot prompts for:
 1. **Protected users** (User IDs recommended, or exact usernames) whose messages `/clear` will skip.
 2. **Tracked channels** (channel names/IDs, or `all`) to watch for links.
 
+---
+
+## Deployment
+
+### Option 1: Railway (Recommended GitHub Deploy)
+1. Push this repository to a GitHub repo (`.env` and runtime JSON files are ignored by `.gitignore`).
+2. Create a new project in [Railway](https://railway.app) → **Deploy from GitHub repo** (`railway.json` and `Procfile` are already configured).
+3. Set environment variables in Railway:
+   - `DISCORD_TOKEN`
+   - `CLIENT_ID`
+   - `GUILD_ID` (optional, for instant command sync)
+   - `AUTO_DEPLOY_COMMANDS=true` (auto-registers commands on boot)
+   - `BOT_OWNER_ID` (optional, your Discord User ID for `/stop`)
+   - `PROTECTED_USERS` / `TRACKED_CHANNELS` (optional)
+   - `DATA_DIR=/data` (if you attach a Railway Volume at `/data` to persist JSON state across deploys)
+
+### Option 2: Docker
+```bash
+docker build -t discord-clear-bot .
+docker run -d --name discord-clear-bot \
+  --restart unless-stopped \
+  --env-file .env \
+  -e DATA_DIR=/data \
+  -v bot_data:/data \
+  discord-clear-bot
+```
+
+### Option 3: VPS with PM2
+```bash
+npm ci --omit=dev
+cp .env.example .env   # fill in values
+npm run deploy
+npm install -g pm2
+pm2 start index.js --name discord-clear-bot
+pm2 save
+pm2 startup
+```
+
+> **Health Check:** If your cloud platform sets `PORT`, the bot automatically exposes `GET /health` returning `{ "status": "ok", "ready": true }`.
+

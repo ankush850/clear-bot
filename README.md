@@ -32,3 +32,26 @@ A security-hardened Node.js (`discord.js` v14) bot that:
    - **Bot Permissions**: `View Channels`, `Send Messages`, `Read Message History`, `Manage Messages`, `Manage Channels`
    - Open the generated URL to invite the bot to your server.
 
+---
+
+## Local Setup
+
+```powershell
+# 1. Install dependencies
+npm install
+
+# 2. Configure environment variables
+Copy-Item .env.example .env
+# Edit .env with DISCORD_TOKEN, CLIENT_ID, and optional GUILD_ID / BOT_OWNER_ID
+
+# 3. Register slash commands
+npm run deploy
+
+# 4. Start the bot
+npm start
+```
+
+When started in an interactive terminal, the bot prompts for:
+1. **Protected users** (User IDs recommended, or exact usernames) whose messages `/clear` will skip.
+2. **Tracked channels** (channel names/IDs, or `all`) to watch for links.
+

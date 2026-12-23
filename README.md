@@ -95,3 +95,32 @@ pm2 startup
 
 > **Health Check:** If your cloud platform sets `PORT`, the bot automatically exposes `GET /health` returning `{ "status": "ok", "ready": true }`.
 
+---
+
+## Security Built-In
+
+- **Anti-spoofing protection**: `/clear` protection matches only Snowflake User IDs or exact `author.username` handles — mutable nicknames/display names and webhooks cannot spoof protected users.
+- **Bot-owner `/stop` guard**: Only `BOT_OWNER_ID` (or the Discord Developer Portal Application Owner/Team) can execute `/stop`.
+- **Private channel protection**: Auto-created `#links` and `#github` channels mirror permission overwrites if triggered from a private channel.
+- **URL & mention sanitization**: Blocks `javascript:`, credentialed (`user:pass@`) URLs, oversized URLs, and disables `@everyone`/`@here`/role pings globally.
+- **Concurrency & rate-limit guards**: Per-channel operation locks and 5-second per-user cooldowns on heavy commands.
+
+---
+
+## Repository Structure
+
+```text
+.
+├── .github/workflows/ci.yml   # GitHub Actions syntax & npm audit check
+├── commands.js                # Shared slash command definitions & registration
+├── deploy-commands.js         # CLI script to register slash commands
+├── index.js                   # Bot runtime, handlers, link trackers, security guards
+├── package.json               # Dependencies & scripts
+├── Dockerfile                 # Production container image (non-root user)
+├── Procfile                   # Worker process definition
+├── railway.json               # Railway deployment configuration
+├── .env.example               # Environment variable template
+├── .gitignore                 # Excludes .env, node_modules, and runtime JSON files
+├── .gitattributes             # Enforces consistent LF line endings
+└── LICENSE                    # MIT License
+```
